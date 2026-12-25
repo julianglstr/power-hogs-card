@@ -12,9 +12,18 @@
 
 ## Install
 
+**With the Marketplace (formerly HACS)**
+
+1. Open the Marketplace in Home Assistant, then three dots → *Custom repositories*.
+2. Add `https://github.com/julianglstr/power-hogs-card` with the type *Dashboard*.
+3. Search for *Power Hogs Card* and download it, then reload the browser.
+
+**By hand**
+
 1. Copy `power-hogs-card.js` to `/config/www/`.
 2. Settings → Dashboards → three dots → Resources → add `/local/power-hogs-card.js` as *JavaScript module*.
-3. Add a card with this configuration. A dashboard view of type *Panel* works best.
+
+**Then** add a card with this configuration. A dashboard view of type *Panel* works best.
 
 ```yaml
 type: custom:power-hogs-card
