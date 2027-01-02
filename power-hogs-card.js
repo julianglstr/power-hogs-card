@@ -108,25 +108,44 @@ export function analyse(stat, carStat, days = 7, now = Date.now()) {
   if (full.length < 288) return null;
   out.days = full.length / 288;
   const perDay = wsum => wsum * 5 / 60 / 1000 / out.days; // sum of W per slot -> kWh per day
-  // subtract the car from the phase that is drawing the most right now
-  const w = full.map(([t, s]) => { const m = PH.map(p => s[p].mean), a = carAt.get(t) || 0; if (a > 50) { const i = m.indexOf(Math.max(...m)); m[i] = Math.max(0, m[i] - a); } return { t, m, mx: PH.map(p => s[p].max), car: a }; });
+  // The wallbox sensor measures total charging power, not power on each phase.
+  // Estimate the allocation across phases; subtract each watt only once.
+  const bases = PH.map(p => quantile(full.map(([, s]) => s[p].min), .05));
+  const w = full.map(([t, s]) => {
+    const m = PH.map(p => s[p].mean), reported = carAt.get(t);
+    const order = PH.map((_, i) => i).sort((i, j) => (m[j] - bases[j]) - (m[i] - bases[i]));
+    let remaining = Number.isFinite(reported) ? Math.max(0, reported) : 0, car = 0;
+    const subtract = (i, available) => {
+      const amount = Math.min(remaining, Math.max(0, available));
+      m[i] -= amount; remaining -= amount; car += amount;
+    };
+    // Prefer load above the normal baseload, then use any remaining measured load.
+    for (const i of order) subtract(i, Math.min(m[i], m[i] - bases[i]));
+    for (const i of order) subtract(i, m[i]);
+    // Never attribute more charging power than was measured on the supply.
+    return { t, m, mx: PH.map(p => s[p].max), car };
+  });
   const night = w.filter(x => { const h = new Date(x.t).getHours(); return h >= 1 && h < 5; });
-  let always = 0, cycling = 0, large = 0, rest = 0;
+  let always = 0, cycling = 0, alwaysEnergy = 0, cyclingEnergy = 0, large = 0, rest = 0;
   PH.forEach((p, i) => {
-    const base = quantile(full.map(([, s]) => s[p].min), .05), cyc = Math.max(0, mean(night.map(x => x.m[i]).filter(v => v < base + 250)) - base);
+    const base = Math.max(0, quantile(full.map(([, s], j) => s[p].min - (s[p].mean - w[j].m[i])), .05)), cyc = Math.max(0, mean(night.map(x => x.m[i]).filter(v => v < base + 250)) - base);
     let g = 0, r = 0, run = null;
     for (const x of w) {
-      const above = Math.max(0, x.m[i] - base - cyc);
+      // Allocate only the non-car power actually available in this interval.
+      const baseHere = Math.min(base, Math.max(0, x.m[i]));
+      const cycHere = Math.min(cyc, Math.max(0, x.m[i] - baseHere));
+      alwaysEnergy += baseHere; cyclingEnergy += cycHere;
+      const above = Math.max(0, x.m[i] - baseHere - cycHere);
       if (x.mx[i] >= 800 && x.car <= 50) {
         g += above;
         if (run && x.t - run.until <= 3 * MIN5) { run.until = x.t; run.kwh += above / 12e3; run.max = Math.max(run.max, x.mx[i]); } else { run = { p, from: x.t, until: x.t, kwh: above / 12e3, max: x.mx[i] }; out.large.push(run); }
-      } else r += x.m[i] - base - cyc;
+      } else r += x.m[i] - baseHere - cycHere;
     }
     out.ph[p] = { base, cycling: cyc }; always += base; cycling += cyc; large += g; rest += r;
   });
   out.car = perDay(w.reduce((a, x) => a + x.car, 0));
   out.alwaysW = always; out.cyclingW = cycling;
-  out.parts = { always: always * .024, cycling: cycling * .024, large: perDay(large), rest: Math.max(0, perDay(rest)), car: out.car };
+  out.parts = { always: perDay(alwaysEnergy), cycling: perDay(cyclingEnergy), large: perDay(large), rest: Math.max(0, perDay(rest)), car: out.car };
   out.total = Object.values(out.parts).reduce((a, b) => a + b, 0);
   out.large = out.large.filter(x => x.kwh >= .15).sort((a, b) => b.kwh - a.kwh);
   out.hours = Array.from({ length: 24 }, (_, h) => mean(w.filter(x => new Date(x.t).getHours() === h).map(x => x.m.reduce((a, b) => a + b, 0))));
